@@ -9,7 +9,9 @@ const { URL } = require('url');
 const PORT = process.env.PORT || 8787;
 const HOST = process.env.HOST || '0.0.0.0';
 const ROOT = __dirname;
-const PUBLIC = path.join(ROOT, 'public');
+const PUBLIC = fs.existsSync(path.join(ROOT, 'public'))
+  ? path.join(ROOT, 'public')
+  : ROOT;
 const DB_PATH = path.join(ROOT, 'data', 'db.json');
 const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
 const TOKEN_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
