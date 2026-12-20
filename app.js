@@ -9,7 +9,7 @@ const KEY = 'nexbank.v1';
 const AUTH_KEY = 'nexbank.auth';
 const TOKEN_KEY = 'nexbank.token';
 // Cloud server: on website uses same origin; on APK uses configured host
-const CLOUD_HOST = 'https://sprint-winston-nitrogen-edward.trycloudflare.com';
+const CLOUD_HOST = 'https://nexbank-jgc7.onrender.com';
 const API_ORIGIN = (location.protocol === 'http:' || location.protocol === 'https:')
   ? ''
   : CLOUD_HOST;
@@ -17,12 +17,31 @@ const apiUrl = (path) => `${API_ORIGIN}${path}`;
 const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } };
 const setToken = (t) => { try { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); } catch (_) {} };
 async function api(path, { method = 'GET', body, auth = true } = {}) {
+  const url = apiUrl(path);
+  const payload = body != null ? JSON.stringify(body) : '{}';
+  // Prefer native bridge on Android APK (file:// blocks or fails on plain fetch)
+  if (window.AndroidBridge && typeof AndroidBridge.httpPost === 'function' && method !== 'GET') {
+    try {
+      const raw = String(AndroidBridge.httpPost(url, payload) || '');
+      if (raw.startsWith('ERR:')) throw new Error(raw.slice(4));
+      if (raw.startsWith('OK:')) {
+        const nl = raw.indexOf('\n');
+        const status = parseInt(raw.slice(3, nl < 0 ? undefined : nl), 10) || 0;
+        const bodyText = nl < 0 ? '' : raw.slice(nl + 1);
+        let d = {};
+        try { d = JSON.parse(bodyText || '{}'); } catch (_) { d = { message: bodyText }; }
+        return { r: { ok: status >= 200 && status < 300, status }, d };
+      }
+    } catch (e) {
+      // fall through to fetch
+    }
+  }
   const headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
   if (auth) {
     const t = getToken();
     if (t) headers.Authorization = 'Bearer ' + t;
   }
-  const r = await fetch(apiUrl(path), {
+  const r = await fetch(url, {
     method,
     headers,
     credentials: 'include',
@@ -50,9 +69,13 @@ async function pullDataFromCloud() {
   try {
     const { r, d } = await api('/api/data');
     if (!r.ok || !d.data) return false;
-    S = d.data;
-    save();
-    return true;
+    const hasRemote = (d.data.txs && d.data.txs.length) || (d.data.accounts && d.data.accounts.length);
+    if (hasRemote) {
+      S = d.data;
+      save();
+      return true;
+    }
+    return false;
   } catch (_) { return false; }
 }
 
@@ -799,7 +822,7 @@ function renderMore() {
     <div class="pagehead"><div class="grow"><h1>Ajustes</h1><div class="sub">Sua conta NexBank</div></div></div>
     <div class="profile">
       <div class="pic" style="${avatarStyle}"></div>
-      <div><div class="n">${esc(S.profile.name)}</div><div class="e">Dados salvos neste aparelho</div></div>
+      <div><div class="n">${esc(S.profile.name)}</div><div class="e">${(authLoad() && authLoad().cloud) ? 'Sincronizado na nuvem' : 'Dados salvos neste aparelho'}</div></div>
     </div>
     <div class="card" style="margin-top:16px;padding:6px 14px">
       <button class="setrow" data-act="auth"><span class="ic">${icon('lock')}</span><span class="mid"><span class="t1">Conta NexBank</span><span class="t2">Cadastro, login e recuperação de senha</span></span><span class="chev">›</span></button>
@@ -817,7 +840,7 @@ function renderMore() {
         <div><div style="font-weight:600;font-size:14px">NexBank</div><div style="font-size:11.5px;color:var(--muted)">Versão 1.1.1 · patrimônio pessoal</div></div>
       </div>
       <p style="font-size:11.5px;color:var(--muted);line-height:1.6;margin:14px 0 0">
-        Seus dados ficam salvos apenas neste aparelho, sem enviar nada para servidores.
+        ${(authLoad() && authLoad().cloud) ? 'Sua conta está na nuvem. Os dados sincronizam entre aparelhos.' : 'Seus dados ficam salvos apenas neste aparelho. Entre em Conta NexBank para sincronizar na nuvem.'}
         Este app é uma ferramenta de controle pessoal e não substitui assessoria financeira.
       </p>
     </div>
@@ -1238,7 +1261,11 @@ function authSheet(resetToken = '', initial = false) {
           S.profile.name = d.user.name || S.profile.name;
           S.profile.email = d.user.email;
           save();
-          await pullDataFromCloud();
+          // Pull cloud data; if cloud is empty and we have local data, push local up
+          const pulled = await pullDataFromCloud();
+          if (!pulled || !(S.txs && S.txs.length)) {
+            await syncDataToCloud();
+          }
           try { localStorage.setItem('nexbank.authPrompted', '1'); } catch (_) {}
           closeSheet(); render(); toast('Login na nuvem realizado', { success: true });
           return;
@@ -1436,7 +1463,7 @@ function remindersSheet() {
           setState(emailVal, false);
           msg(d.needsActivation
             ? 'Ative o e-mail pelo link (caixa de entrada/spam) e envie o código de novo.'
-            : 'Código enviado pela nuvem! Digite abaixo os 6 dígitos.');
+            : 'Código enviado! Verifique a caixa de entrada e o spam. Na 1ª vez pode chegar um e-mail de ativação — confirme o link e envie de novo.');
           toast('Código enviado');
           return;
         }
